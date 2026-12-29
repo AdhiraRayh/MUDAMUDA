@@ -97,3 +97,5 @@ Database default memakai SQLite di `flipplay-api/database/database.sqlite`. Thum
 - Jika gambar cover tidak tampil, pastikan `php artisan storage:link` sudah dijalankan.
 - `php artisan migrate:fresh --seed` menghapus dan membuat ulang data lokal.
 
+
+2024
