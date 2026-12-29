@@ -1,3 +1,5 @@
+const API_BASE_URL = 'http://127.0.0.1:8000/api';
+
 // Variable State
 let animeDataList = [];
 let currentSearchKeyword = '';
@@ -19,6 +21,59 @@ const closeBtn = document.getElementById('close-btn');
 const mobileSidebar = document.getElementById('mobile-sidebar');
 const mobileOverlay = document.getElementById('mobile-overlay');
 const mobileLinks = document.querySelectorAll('.mobile-link');
+
+function syncRoleUI() {
+  const token = localStorage.getItem('flipplay_token');
+  const role = localStorage.getItem('flipplay_role');
+  const name = localStorage.getItem('flipplay_name');
+  const isLoggedIn = Boolean(token);
+  const isCreator = isLoggedIn && role === 'creator';
+
+  const status = document.getElementById('auth-status');
+  if (status) {
+    status.textContent = isLoggedIn
+      ? `Login sebagai ${name || role} (${role})`
+      : 'Belum login';
+  }
+
+  document.getElementById('logout-button')
+    ?.classList.toggle('hidden', !isLoggedIn);
+
+  document.getElementById('creator-menu')
+    ?.classList.toggle('hidden', !isCreator);
+
+  document.getElementById('creator-studio')
+    ?.classList.toggle('hidden', !isCreator);
+}
+
+syncRoleUI();
+
+
+async function apiFetch(endpoint, options = {}) {
+  const token = localStorage.getItem('flipplay_token');
+  const headers = new Headers(options.headers || {});
+
+  headers.set('Accept', 'application/json');
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    ...options,
+    headers,
+  });
+
+  if (response.status === 401 && endpoint !== '/auth/login') {
+    localStorage.removeItem('flipplay_token');
+    localStorage.removeItem('flipplay_role');
+    syncRoleUI();
+    alert('Sesi login berakhir. Silakan login kembali.');
+    window.location.href = 'index.html#auth';
+  }
+
+  return response;
+}
 
 function openSidebar() {
   if (mobileSidebar && mobileOverlay) {
@@ -52,7 +107,13 @@ function escapeHtml(value) {
 function getSafeHttpsUrl(value, fallback) {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' ? url.href : fallback;
+
+    const isAllowed =
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' &&
+        ['localhost', '127.0.0.1'].includes(url.hostname));
+
+    return isAllowed ? url.href : fallback;
   } catch {
     return fallback;
   }
@@ -67,65 +128,47 @@ async function fetchAnimeData() {
     if (errorState) errorState.classList.add('hidden');
     animeGrid.innerHTML = '';
 
-    const response = await fetch(
-      'https://kitsu.io/api/edge/anime?page%5Blimit%5D=20&page%5Boffset%5D=0&include=genres'
-    );
+    const response = await apiFetch('/media');
 
     if (!response.ok) {
-      throw new Error(`Gagal memuat data Kitsu. Status HTTP: ${response.status}`);
+      throw new Error(`Gagal memuat data FlipPlay. Status HTTP: ${response.status}`);
     }
 
     const result = await response.json();
 
     if (!Array.isArray(result.data)) {
-      throw new Error('Format respon API tidak valid.');
+      throw new Error('Format respons API FlipPlay tidak valid.');
     }
 
-    const genresById = new Map(
-      (Array.isArray(result.included) ? result.included : [])
-        .filter((item) => item.type === 'genres')
-        .map((genre) => [genre.id, genre.attributes?.name])
-    );
+    animeDataList = result.data.map((media) => ({
+      id: media.id,
+      title: media.title,
+      score: media.score,
+      type: media.type,
+      episodes: media.total_units,
+      year: media.year,
+      genres: (Array.isArray(media.genres) ? media.genres : [])
+        .map((name) => ({ name })),
+      imageUrl: media.thumbnail_url || null,
+    }));
 
-    animeDataList = result.data
-      .filter((anime) => anime && anime.attributes)
-      .map((anime) => {
-        const attributes = anime.attributes;
-        const rating = attributes.averageRating === null || attributes.averageRating === undefined
-          ? null
-          : Number(attributes.averageRating);
-
-        return {
-          id: anime.id,
-          title: attributes.canonicalTitle || attributes.titles?.en || attributes.titles?.en_jp,
-          score: rating !== null && Number.isFinite(rating) ? rating / 10 : null,
-          type: attributes.subtype,
-          episodes: attributes.episodeCount,
-          year: attributes.startDate ? Number(attributes.startDate.slice(0, 4)) : null,
-          genres: (anime.relationships?.genres?.data || [])
-            .map((genre) => genresById.get(genre.id))
-            .filter(Boolean)
-            .map((name) => ({ name })),
-          imageUrl: attributes.posterImage?.large || attributes.posterImage?.medium,
-        };
-      });
     availableGenres = [...new Set(
-      animeDataList.flatMap((anime) => anime.genres.map((genre) => genre.name))
+      animeDataList.flatMap((media) => media.genres.map((genre) => genre.name))
     )].sort((first, second) => first.localeCompare(second));
+
     renderAuraButtons();
     renderAnimeCards(animeDataList);
   } catch (error) {
     if (errorState) errorState.classList.remove('hidden');
     if (errorMessage) {
       errorMessage.textContent = error instanceof TypeError
-        ? 'Tidak dapat terhubung ke Kitsu API. Periksa koneksi internet, lalu coba lagi.'
+        ? 'Tidak dapat terhubung ke API FlipPlay. Pastikan Laravel masih berjalan.'
         : error.message || 'Terjadi kesalahan saat mengambil data.';
     }
   } finally {
     if (loadingState) loadingState.classList.add('hidden');
   }
 }
-
 
 function matchesAuraFilter(anime, aura) {
   if (aura === 'all') return true;
@@ -222,10 +265,20 @@ function renderAnimeCards(data) {
               </h2>
             </div>
           </div>
-          <div class="px-4 pb-4 pt-0 border-t border-slate-100 mt-2 flex justify-between items-center text-xs text-slate-500">
-            <span>${escapeHtml(year)}</span>
-            <a href="${detailUrl}" target="_blank" rel="noopener noreferrer" class="text-teal-600 hover:underline font-medium">Lihat Detail</a>
-          </div>
+         <div class="px-4 pb-4 pt-0 border-t border-slate-100 mt-2 flex justify-between items-center text-xs text-slate-500">
+      <span>${escapeHtml(year)}</span>
+
+       ${localStorage.getItem('flipplay_role') === 'creator'
+  ? `
+    <span class="flex gap-3">
+      <button type="button" data-edit-media="${Number(anime.id)}"
+        class="font-semibold text-teal-700 hover:underline">Edit</button>
+      <button type="button" data-delete-media="${Number(anime.id)}"
+        class="font-semibold text-red-600 hover:underline">Hapus</button>
+    </span>
+  `
+  : ''}
+    </div>
         </article>
       `;
     })
@@ -258,3 +311,271 @@ if (retryButton) {
 }
 
 document.addEventListener('DOMContentLoaded', fetchAnimeData);
+
+
+function showAuthMessage(elementId, message) {
+  const element = document.getElementById(elementId);
+  if (element) element.textContent = message;
+}
+
+function getApiError(data) {
+  if (data.errors) {
+    return Object.values(data.errors).flat().join(' ');
+  }
+
+  return data.message || 'Request gagal.';
+}
+
+function clearFieldErrors(form) {
+  form.querySelectorAll('.field-error').forEach((error) => error.remove());
+}
+
+function showFieldErrors(form, errors) {
+  clearFieldErrors(form);
+
+  for (const [field, messages] of Object.entries(errors)) {
+    const fieldName = field.split('.')[0];
+    const input = [...form.elements].find((item) => item.name === fieldName);
+    if (!input) continue;
+
+    const error = document.createElement('p');
+    error.className = 'field-error mt-1 text-sm text-red-600';
+    error.textContent = Array.isArray(messages) ? messages.join(' ') : messages;
+    input.insertAdjacentElement('afterend', error);
+  }
+}
+
+document.getElementById('register-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const body = Object.fromEntries(new FormData(form).entries());
+  const button = form.querySelector('button');
+
+  button.disabled = true;
+  showAuthMessage('register-message', 'Sedang mendaftar...');
+
+  try {
+    const response = await apiFetch('/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) throw new Error(getApiError(data));
+
+    showAuthMessage('register-message', 'Pendaftaran berhasil. Sekarang silakan login.');
+    form.reset();
+  } catch (error) {
+    showAuthMessage('register-message', error.message || 'Gagal mendaftar.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('login-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const body = Object.fromEntries(new FormData(form).entries());
+  const button = form.querySelector('button');
+
+  button.disabled = true;
+  showAuthMessage('login-message', 'Sedang login...');
+
+  try {
+    const response = await apiFetch('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) throw new Error(getApiError(data));
+
+    localStorage.setItem('flipplay_token', data.access_token);
+    localStorage.setItem('flipplay_role', data.user.role);
+    localStorage.setItem('flipplay_name', data.user.name);
+    syncRoleUI();
+
+    showAuthMessage('login-message', `Login berhasil sebagai ${data.user.role}.`);
+
+
+    form.reset();
+  } catch (error) {
+    showAuthMessage('login-message', error.message || 'Gagal login.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('media-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const button = form.querySelector('button');
+  const input = new FormData(form);
+  const body = new FormData();
+
+  body.append('title', input.get('title'));
+  body.append('type', input.get('type'));
+
+  const genres = String(input.get('genres') || '')
+    .split(',')
+    .map((genre) => genre.trim())
+    .filter(Boolean);
+
+  genres.forEach((genre) => body.append('genres[]', genre));
+
+  ['score', 'year', 'total_units'].forEach((field) => {
+    const value = input.get(field);
+    if (value) body.append(field, value);
+  });
+
+  const thumbnail = input.get('thumbnail');
+  if (thumbnail && thumbnail.size > 0) {
+    body.append('thumbnail', thumbnail);
+  }
+
+  button.disabled = true;
+  showAuthMessage('media-message', 'Sedang mengirim konten...');
+
+  try {
+    const response = await apiFetch('/creator-studio/media', {
+      method: 'POST',
+      body,
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) throw new Error(getApiError(data));
+
+    showAuthMessage('media-message', 'Konten berhasil ditambahkan.');
+    form.reset();
+    await fetchAnimeData();
+  } catch (error) {
+    showAuthMessage('media-message', error.message || 'Gagal menambahkan konten.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+
+animeGrid?.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-delete-media]');
+  if (!button) return;
+
+  const id = button.dataset.deleteMedia;
+  if (!confirm('Yakin ingin menghapus konten ini?')) return;
+
+  button.disabled = true;
+
+  try {
+    const response = await apiFetch(`/creator-studio/media/${id}`, {
+      method: 'DELETE',
+    });
+
+    const data = await response.json();
+    if (!response.ok) throw new Error(getApiError(data));
+
+    await fetchAnimeData();
+  } catch (error) {
+    alert(error.message || 'Gagal menghapus konten.');
+    button.disabled = false;
+  }
+});
+
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('#logout-button');
+  if (!button) return;
+
+  button.disabled = true;
+
+  try {
+    const token = localStorage.getItem('flipplay_token');
+
+    if (token) {
+      await apiFetch('/auth/logout', { method: 'POST' });
+    }
+  } finally {
+    localStorage.removeItem('flipplay_token');
+    localStorage.removeItem('flipplay_role');
+    localStorage.removeItem('flipplay_name');
+
+    syncRoleUI();
+
+    if (animeGrid) {
+      await fetchAnimeData();
+    }
+  }
+});
+
+animeGrid?.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-edit-media]');
+  if (!button) return;
+
+  const media = animeDataList.find(
+    (item) => Number(item.id) === Number(button.dataset.editMedia)
+  );
+  if (!media) return;
+
+  const title = prompt('Judul:', media.title);
+  if (title === null) return;
+
+  const type = prompt('Jenis (anime, manga, light_novel):', media.type);
+  if (type === null) return;
+
+  const genresText = prompt('Genre, pisahkan dengan koma:', media.genres
+    .map((genre) => genre.name)
+    .join(', '));
+  if (genresText === null) return;
+
+  const scoreText = prompt('Skor 0–10:', media.score ?? '');
+  if (scoreText === null) return;
+
+  const yearText = prompt('Tahun:', media.year ?? '');
+  if (yearText === null) return;
+
+  const unitsText = prompt('Jumlah episode/chapter:', media.episodes ?? '');
+  if (unitsText === null) return;
+
+  const toNumberOrNull = (value) =>
+    value.trim() === '' ? null : Number(value);
+
+  const body = {
+    title: title.trim(),
+    type: type.trim(),
+    genres: genresText.split(',').map((item) => item.trim()).filter(Boolean),
+    score: toNumberOrNull(scoreText),
+    year: toNumberOrNull(yearText),
+    total_units: toNumberOrNull(unitsText),
+  };
+
+  button.disabled = true;
+
+  try {
+    const response = await apiFetch(
+      `/creator-studio/media/${media.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(getApiError(data));
+    }
+
+    await fetchAnimeData();
+    alert('Konten berhasil diperbarui.');
+  } catch (error) {
+    alert(error.message || 'Gagal memperbarui konten.');
+    button.disabled = false;
+  }
+});
